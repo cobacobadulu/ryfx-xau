@@ -17,8 +17,6 @@ const RYFX_PAGES = {
 
     "ai-analysis": "pages/ai-analysis.html",
 
-    "ai-strategy": "pages/ai-scanner.html",
-
     "ai-news": "pages/ai-news.html",
 
     grokbot: "pages/grokbot.html",
