@@ -93,8 +93,9 @@ async function fetchMarketData() {
     } catch (error) {
         console.error("[ryFX Market]", error);
         RYFX_MARKET_STATE.error = error.message;
-        // Jangan langsung ubah status ke Offline jika hanya error sesaat
-        if (error.message.includes("503") || error.message.includes("Failed to fetch")) {
+        
+        // KUNCI PERBAIKAN: Jangan ubah ke Offline jika sudah ada harga terakhir
+        if (RYFX_MARKET_STATE.currentPrice === null) {
             updateMarketConnection(false);
         }
     } finally {
