@@ -14,22 +14,37 @@ from config import settings
 
 logger = logging.getLogger("ryfx.ai")
 
+# ============================================
+# CONFIGURATION
+# ============================================
+
 AI_TIMEOUT = 120.0
 MAX_OUTPUT_TOKENS = 3000
-MAX_TAKE_PROFITS = 5
 MAX_TEXT_LENGTH = 5000
 
 ALLOWED_TIMEFRAMES = {"1m", "5m", "15m", "30m", "1h", "4h", "1d"}
 ALLOWED_ANALYSIS_TYPES = {"technical", "scalping", "intraday", "swing"}
 
-# --- SYSTEM PROMPT UNTUK TEKNIKAL ---
+# ============================================
+# SYSTEM PROMPTS
+# ============================================
+
 SYSTEM_INSTRUCTION = """
 You are RYFX XAU AI, a professional gold market analysis assistant.
 Analyze only the technical information supplied. Return ONLY valid JSON.
+
+STRICT RULES:
+1. Analyze XAUUSD only.
+2. Never invent prices, candles, indicators or events.
+3. Use only the supplied technical information.
+4. If evidence is insufficient, return WAIT.
+5. Confidence must be between 0 and 100.
+6. Return valid JSON only.
+
 For WAIT: entry, stop_loss, risk_reward must be null and take_profits empty.
+For BUY/SELL: provide entry, stop_loss, take_profits (array), and risk_reward.
 """
 
-# --- SYSTEM PROMPT UNTUK BERITA (NEW) ---
 SYSTEM_INSTRUCTION_NEWS = """
 You are RYFX XAU AI, a professional macroeconomic analyst focusing on Gold (XAUUSD).
 Your task is to analyze upcoming economic news and recent market headlines to provide a PRE-NEWS trading signal.
@@ -46,6 +61,10 @@ Rules:
 - If the news is expected to be dovish (inflation low, rates down), it's bullish for Gold (BUY).
 - Use the forecast data and news context provided.
 """
+
+# ============================================
+# VALIDATION HELPERS
+# ============================================
 
 def validate_number(value: Any, field_name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -68,6 +87,10 @@ def validate_text(value: Any, field_name: str, required: bool = False) -> str:
     if len(value) > MAX_TEXT_LENGTH: raise ValueError(f"{field_name} is too long.")
     return value
 
+# ============================================
+# PROMPT BUILDERS
+# ============================================
+
 def build_analysis_prompt(technical_data: dict[str, Any], timeframe: str, analysis_type: str) -> str:
     payload = {"symbol": "XAUUSD", "timeframe": timeframe, "analysis_type": analysis_type, "technical_data": technical_data}
     market_json = json.dumps(payload, ensure_ascii=False, allow_nan=False)
@@ -78,7 +101,6 @@ def build_analysis_prompt(technical_data: dict[str, Any], timeframe: str, analys
         "MARKET DATA:\n" + market_json
     )
 
-# --- FUNGSI BARU: BUILD NEWS PROMPT ---
 def build_news_prompt(event_data: dict[str, Any], news_context: str) -> str:
     return (
         f"Analyze the following upcoming economic event for XAUUSD trading:\n"
@@ -90,82 +112,21 @@ def build_news_prompt(event_data: dict[str, Any], news_context: str) -> str:
         "Provide your analysis as a JSON object."
     )
 
-# --- FUNGSI BARU: PARSE NEWS RESPONSE ---
-def parse_news_response(response_text: str) -> dict[str, Any]:
+# ============================================
+# RESPONSE PARSERS
+# ============================================
+
+def clean_json_string(response_text: str) -> str:
     cleaned = response_text.strip()
     if cleaned.startswith("```"):
         lines = cleaned.splitlines()
         if lines[0].startswith("```"): lines = lines[1:]
         if lines[-1].strip() == "```": lines = lines[:-1]
         cleaned = "\n".join(lines).strip()
-
-    try:
-        result = json.loads(cleaned)
-    except json.JSONDecodeError:
-        raise ValueError("AI returned invalid JSON.")
-
-    direction = str(result.get("direction", "")).upper()
-    if direction not in {"BUY", "SELL", "WAIT"}:
-        raise ValueError("Invalid direction.")
-
-    return {
-        "direction": direction,
-        "confidence": validate_number(result.get("confidence", 0), "confidence"),
-        "summary": validate_text(result.get("summary", ""), "summary", True),
-        "reasoning": validate_text(result.get("reasoning", ""), "reasoning", True),
-        "impact": validate_text(result.get("impact", "MEDIUM"), "impact").upper()
-    }
-
-async def call_ai(prompt: str, system_prompt: str = SYSTEM_INSTRUCTION) -> dict[str, Any]:
-    api_key = settings.AI_API_KEY.strip()
-    if not api_key:
-        raise RuntimeError("AI_API_KEY has not been configured.")
-
-    url = "https://openrouter.ai/api/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json"
-    }
-    payload = {
-        "model": "google/gemini-1.5-flash",
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": prompt}
-        ],
-        "temperature": 0.2,
-        "max_tokens": MAX_OUTPUT_TOKENS
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=AI_TIMEOUT) as client:
-            response = await client.post(url, headers=headers, json=payload)
-            if response.is_error:
-                logger.error(f"OpenRouter error: {response.status_code} - {response.text}")
-                raise RuntimeError(f"OpenRouter returned HTTP {response.status_code}.")
-            result = response.json()
-    except httpx.TimeoutException:
-        raise RuntimeError("AI request timed out.")
-    except Exception as e:
-        raise RuntimeError(f"AI connection error: {str(e)}")
-
-    try:
-        text = result["choices"][0]["message"]["content"]
-        # Deteksi format berdasarkan system prompt yang dipakai
-        if system_prompt == SYSTEM_INSTRUCTION_NEWS:
-            return parse_news_response(text)
-        else:
-            return parse_ai_response(text)
-    except (KeyError, IndexError):
-        raise RuntimeError("Invalid response from AI provider.")
+    return cleaned
 
 def parse_ai_response(response_text: str) -> dict[str, Any]:
-    cleaned = response_text.strip()
-    if cleaned.startswith("```"):
-        lines = cleaned.splitlines()
-        if lines[0].startswith("```"): lines = lines[1:]
-        if lines[-1].strip() == "```": lines = lines[:-1]
-        cleaned = "\n".join(lines).strip()
-
+    cleaned = clean_json_string(response_text)
     try:
         result = json.loads(cleaned)
     except json.JSONDecodeError:
@@ -203,6 +164,74 @@ def parse_ai_response(response_text: str) -> dict[str, Any]:
         "take_profits": take_profits,
         "risk_reward": risk_reward
     }
+
+def parse_news_response(response_text: str) -> dict[str, Any]:
+    cleaned = clean_json_string(response_text)
+    try:
+        result = json.loads(cleaned)
+    except json.JSONDecodeError:
+        raise ValueError("AI returned invalid JSON.")
+
+    direction = str(result.get("direction", "")).upper()
+    if direction not in {"BUY", "SELL", "WAIT"}:
+        raise ValueError("Invalid direction.")
+
+    return {
+        "direction": direction,
+        "confidence": validate_number(result.get("confidence", 0), "confidence"),
+        "summary": validate_text(result.get("summary", ""), "summary", True),
+        "reasoning": validate_text(result.get("reasoning", ""), "reasoning", True),
+        "impact": validate_text(result.get("impact", "MEDIUM"), "impact").upper()
+    }
+
+# ============================================
+# AI API CALL (OPENROUTER)
+# ============================================
+
+async def call_ai(prompt: str, system_prompt: str = SYSTEM_INSTRUCTION) -> dict[str, Any]:
+    api_key = settings.AI_API_KEY.strip()
+    if not api_key:
+        raise RuntimeError("AI_API_KEY has not been configured.")
+
+    url = "https://openrouter.ai/api/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json"
+    }
+    payload = {
+        "model": "google/gemini-1.5-flash",
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt}
+        ],
+        "temperature": 0.2,
+        "max_tokens": MAX_OUTPUT_TOKENS
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=AI_TIMEOUT) as client:
+            response = await client.post(url, headers=headers, json=payload)
+            if response.is_error:
+                logger.error(f"OpenRouter error: {response.status_code} - {response.text}")
+                raise RuntimeError(f"OpenRouter returned HTTP {response.status_code}.")
+            result = response.json()
+    except httpx.TimeoutException:
+        raise RuntimeError("AI request timed out.")
+    except Exception as e:
+        raise RuntimeError(f"AI connection error: {str(e)}")
+
+    try:
+        text = result["choices"][0]["message"]["content"]
+        if system_prompt == SYSTEM_INSTRUCTION_NEWS:
+            return parse_news_response(text)
+        else:
+            return parse_ai_response(text)
+    except (KeyError, IndexError):
+        raise RuntimeError("Invalid response from AI provider.")
+
+# ============================================
+# MAIN ANALYSIS FUNCTIONS
+# ============================================
 
 async def analyze_xauusd(technical_data: dict[str, Any], timeframe: str = "15m", analysis_type: str = "technical") -> dict[str, Any]:
     if not isinstance(technical_data, dict) or not technical_data:
@@ -271,10 +300,8 @@ async def analyze_news_event(event_data: dict[str, Any], news_context: str) -> d
     # 2. Berita Tenaga Kerja (NFP, Unemployment, Jobless Claims)
     elif any(k in event_name for k in ["nfp", "non-farm", "employment", "unemployment", "jobless"]):
         impact = "HIGH"
-        # Logika NFP: NFP tinggi = Ekonomi kuat = Hawkish = SELL Gold
         if f_val is not None and p_val is not None:
             if "unemployment" in event_name or "jobless" in event_name:
-                # Untuk pengangguran: angka tinggi = ekonomi lemah = Dovish = BUY Gold
                 if f_val > p_val:
                     direction = "BUY"
                     confidence = 70
@@ -286,7 +313,6 @@ async def analyze_news_event(event_data: dict[str, Any], news_context: str) -> d
                     summary = f"Ekspektasi pengangguran turun ({f_val}% vs {p_val}%)."
                     reasoning = f"Forecast {event_name.upper()} menunjukkan penguatan pasar tenaga kerja. Ini akan membuat The Fed hawkish, memperkuat USD, dan menekan Emas (XAU)."
             else:
-                # Untuk NFP/Employment: angka tinggi = ekonomi kuat = SELL Gold
                 if f_val > p_val:
                     direction = "SELL"
                     confidence = 75
