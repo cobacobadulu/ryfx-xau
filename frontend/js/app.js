@@ -110,14 +110,6 @@ function renderApplicationShell() {
                             <span>AI Analysis</span>
                         </button>
 
-                        <button
-                            class="nav-item"
-                            data-page="ai-strategy"
-                        >
-                            <span class="nav-icon">⎚</span>
-                            <span>AI Strategy</span>
-                         </button>
-
                          <button
                            class="nav-item"
                            data-page="ai-news"
