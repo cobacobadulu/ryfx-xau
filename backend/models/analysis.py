@@ -37,11 +37,11 @@ AnalysisTimeframe = Literal[
     "1d"
 ]
 
+# Hanya menerima 3 tipe analisis baru
 AnalysisType = Literal[
-    "technical",
     "scalping",
-    "intraday",
-    "swing"
+    "swing",
+    "intraday"
 ]
 
 
@@ -384,7 +384,8 @@ class AnalysisRequest(BaseModel):
 
     timeframe: AnalysisTimeframe = "15m"
 
-    analysis_type: AnalysisType = "technical"
+    # Default disesuaikan dengan opsi baru
+    analysis_type: AnalysisType = "scalping"
 
 
 # ============================================
