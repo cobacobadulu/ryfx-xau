@@ -1,5 +1,6 @@
 # ============================================
 # RYFX XAU — AI ANALYSIS ROUTES
+# INSTANT EMA ANALYSIS (WITH CACHE)
 # ============================================
 
 import math
@@ -26,10 +27,10 @@ router = APIRouter(prefix="/analysis", tags=["AI Market Analysis"])
 # ============================================
 
 MINIMUM_CANDLES = 200
-REQUEST_CANDLES = 250
+REQUEST_CANDLES = 200 # Turunkan sedikit agar cache cepat terisi
 
 SUPPORTED_TIMEFRAMES = {"1m", "5m", "15m", "30m", "1h", "4h", "1d"}
-SUPPORTED_ANALYSIS_TYPES = {"technical", "scalping", "intraday", "swing"}
+SUPPORTED_ANALYSIS_TYPES = {"scalping", "intraday", "swing"} # Sesuai dropdown baru
 
 # ============================================
 # HELPERS
@@ -58,7 +59,6 @@ def validate_candle_data(candles):
     if len(candles) < MINIMUM_CANDLES:
         raise HTTPException(status_code=503, detail="Insufficient candle data. At least 200 candles are required.")
     
-    # (Validasi candle lainnya biarkan sama seperti aslinya)
     previous_timestamp = None
     for candle in candles:
         if not isinstance(candle, dict): raise ValueError("Invalid candle data.")
@@ -72,15 +72,8 @@ def validate_candle_data(candles):
         for field in ("open", "high", "low", "close"):
             if not valid_price(candle.get(field)): raise ValueError(f"Invalid candle {field} price.")
 
-def validate_technical_price(technical_data, current_price):
-    if not isinstance(technical_data, dict): raise ValueError("Technical analysis returned invalid data.")
-    technical_price = technical_data.get("current_price")
-    if not valid_price(technical_price): raise ValueError("Technical analysis returned an invalid price.")
-    if not math.isclose(float(technical_price), float(current_price), rel_tol=1e-8, abs_tol=1e-8):
-        raise ValueError("Technical analysis price does not match the latest candle.")
-
 # ============================================
-# MAIN ANALYSIS ENDPOINT
+# MAIN ANALYSIS ENDPOINT (INSTANT)
 # ============================================
 
 @router.post("/xauusd")
@@ -88,11 +81,11 @@ async def analyze_xauusd_market(request: AnalysisRequest):
     validate_analysis_request(request)
 
     try:
-        # 1. Ambil market candles
+        # 1. Ambil market candles (Akan cepat jika cache sudah terisi)
         candles = await get_market_candles(timeframe=request.timeframe, limit=REQUEST_CANDLES)
         validate_candle_data(candles)
 
-        # 2. Ambil Harga Live (Spot Price) dari Twelve Data
+        # 2. Ambil Harga Live (Spot Price) untuk akurasi entry terbaru
         try:
             live_data = await get_market_data()
             live_price = live_data.get("price")
@@ -106,13 +99,11 @@ async def analyze_xauusd_market(request: AnalysisRequest):
         if not valid_price(current_price):
             raise ValueError("Invalid latest XAUUSD market price.")
 
-        # 3. Technical Analysis (Hitung EMA, RSI, dll)
+        # 3. Hitung Indikator (EMA 50 & 200)
         technical_data = analyze_market(candles)
-        
-        # Timpa harga candle terakhir dengan harga Live dari API Spot
-        technical_data["current_price"] = current_price
+        technical_data["current_price"] = current_price # Timpa dengan harga live terbaru
 
-        # 4. Generate Signal (Rule-Based EMA)
+        # 4. Generate Signal Instan via Rule-Based Engine
         ai_result = await analyze_xauusd(
             technical_data=technical_data,
             timeframe=request.timeframe,
@@ -126,7 +117,7 @@ async def analyze_xauusd_market(request: AnalysisRequest):
         if not isinstance(raw_analysis, dict):
             raise ValueError("AI analysis result is missing.")
 
-        # 5. Validasi dengan Pydantic
+        # 5. Validasi Pydantic
         try:
             validated_analysis = AnalysisResult.model_validate(raw_analysis)
             analysis = validated_analysis.model_dump(mode="json")
@@ -134,7 +125,7 @@ async def analyze_xauusd_market(request: AnalysisRequest):
             logger.warning(f"AI analysis validation failed: {error}")
             raise ValueError("AI returned analysis data that failed validation.") from error
 
-        # 6. Market Snapshot
+        # 6. Snapshot Market
         market_snapshot = {
             "symbol": "XAUUSD",
             "current_price": float(current_price),
@@ -143,7 +134,7 @@ async def analyze_xauusd_market(request: AnalysisRequest):
             "last_candle_time": latest_candle.get("time"),
         }
 
-        # 7. Simpan ke History
+        # 7. Simpan History
         history_record = save_analysis(
             analysis=analysis,
             timeframe=request.timeframe,
@@ -151,7 +142,7 @@ async def analyze_xauusd_market(request: AnalysisRequest):
             market_data=market_snapshot
         )
 
-        # 8. Return Result
+        # 8. Return
         return {
             "success": True,
             "symbol": "XAUUSD",
@@ -178,17 +169,14 @@ async def analyze_xauusd_market(request: AnalysisRequest):
 
 @router.get("/status")
 async def analysis_status():
-    ai_configured = True # Selalu true karena tidak butuh API Key
     market_configured = bool(settings.MARKET_API_KEY)
-    service_ready = ai_configured and market_configured
-
     return {
         "success": True,
         "service": "RYFX XAU AI Analysis",
         "symbol": "XAUUSD",
-        "provider": "Rule-Based (EMA)",
-        "status": "configured" if service_ready else "not_configured",
-        "ai_configured": ai_configured,
+        "provider": "Rule-Based (EMA 50/200)",
+        "status": "configured" if market_configured else "not_configured",
+        "ai_configured": True, # Selalu true karena tanpa API key
         "market_configured": market_configured,
         "timestamp": current_timestamp()
     }
